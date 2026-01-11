@@ -1,0 +1,527 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import * as THREE from 'three';
+	import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+	import * as opentype from 'opentype.js';
+
+	// Import @fontsource CSS for font previews
+	import '@fontsource/lobster';
+	import '@fontsource/permanent-marker';
+	import '@fontsource/pacifico';
+	import '@fontsource/mochiy-pop-one';
+	import '@fontsource/creepster';
+	import '@fontsource/dancing-script';
+	import '@fontsource/roboto';
+	import '@fontsource/bangers';
+
+	let container: HTMLDivElement;
+	let text = $state('JOYJA');
+	let selectedFont = $state('Lobster');
+	let updateCallback: (() => void) | null = null;
+
+	// Available fonts with their WOFF file paths
+	const fonts: Record<string, { path: string; family: string }> = {
+		Lobster: { path: '/fonts/lobster.woff', family: 'Lobster' },
+		'Permanent Marker': { path: '/fonts/permanent-marker.woff', family: 'Permanent Marker' },
+		Pacifico: { path: '/fonts/pacifico.woff', family: 'Pacifico' },
+		'Mochi Pop One': { path: '/fonts/mochiy-pop-one.woff', family: 'Mochiy Pop One' },
+		Creepster: { path: '/fonts/creepster.woff', family: 'Creepster' },
+		'Dancing Script': { path: '/fonts/dancing-script.woff', family: 'Dancing Script' },
+		Roboto: { path: '/fonts/roboto.woff', family: 'Roboto' },
+		Bangers: { path: '/fonts/bangers.woff', family: 'Bangers' }
+	};
+
+	// Handle text input changes
+	function handleTextInput(event: Event) {
+		const newText = (event.target as HTMLInputElement).value;
+		text = newText;
+		if (updateCallback) {
+			updateCallback();
+		}
+	}
+
+	// Handle font selection changes
+	function handleFontChange(event: Event) {
+		const fontName = (event.target as HTMLSelectElement).value;
+		selectedFont = fontName;
+		if (updateCallback) {
+			updateCallback();
+		}
+	}
+
+	onMount(() => {
+		// Scene setup
+		const scene = new THREE.Scene();
+		scene.background = new THREE.Color(0x222222);
+
+		// Camera
+		const camera = new THREE.PerspectiveCamera(
+			75,
+			container.clientWidth / container.clientHeight,
+			0.1,
+			1000
+		);
+		camera.position.set(0, 0, 5);
+
+		// Renderer
+		const renderer = new THREE.WebGLRenderer({ antialias: true });
+		renderer.setSize(container.clientWidth, container.clientHeight);
+		container.appendChild(renderer.domElement);
+
+		// Controls
+		const controls = new OrbitControls(camera, renderer.domElement);
+		controls.enableDamping = true;
+
+		// Lighting
+		const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+		scene.add(ambientLight);
+
+		const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+		directionalLight.position.set(5, 5, 5);
+		scene.add(directionalLight);
+
+		let textGroup: THREE.Group | null = null;
+		let nameplateMesh: THREE.Mesh | null = null;
+		let currentFont: opentype.Font | null = null;
+		let loadedFontName: string | null = null;
+
+		// Depth parameters (12.7mm text, 25.4mm base at current scale)
+		const textDepth = 0.2;
+		const baseDepth = 0.4;
+
+		async function loadFont(fontName: string): Promise<opentype.Font | null> {
+			if (loadedFontName === fontName && currentFont) {
+				return currentFont;
+			}
+
+			const fontConfig = fonts[fontName];
+			if (!fontConfig) return null;
+
+			try {
+				const response = await fetch(fontConfig.path);
+				const buffer = await response.arrayBuffer();
+				currentFont = opentype.parse(buffer);
+				loadedFontName = fontName;
+				return currentFont;
+			} catch (error) {
+				console.error('Failed to load font:', error);
+				return null;
+			}
+		}
+
+		function createTextGeometry(
+			font: opentype.Font,
+			textString: string,
+			fontSize: number
+		): THREE.ExtrudeGeometry | null {
+			if (!textString) return null;
+
+			// Get the full path for the text (handles kerning automatically)
+			const path = font.getPath(textString, 0, 0, fontSize);
+
+			// Collect all subpaths (each closed contour becomes a subpath)
+			const subpaths: THREE.Path[] = [];
+			let currentPath: THREE.Path | null = null;
+
+			for (const cmd of path.commands) {
+				if (cmd.type === 'M') {
+					currentPath = new THREE.Path();
+					currentPath.moveTo(cmd.x, -cmd.y);
+					subpaths.push(currentPath);
+				} else if (cmd.type === 'L' && currentPath) {
+					currentPath.lineTo(cmd.x, -cmd.y);
+				} else if (cmd.type === 'C' && currentPath) {
+					currentPath.bezierCurveTo(cmd.x1, -cmd.y1, cmd.x2, -cmd.y2, cmd.x, -cmd.y);
+				} else if (cmd.type === 'Q' && currentPath) {
+					currentPath.quadraticCurveTo(cmd.x1, -cmd.y1, cmd.x, -cmd.y);
+				} else if (cmd.type === 'Z' && currentPath) {
+					currentPath.closePath();
+				}
+			}
+
+			if (subpaths.length === 0) return null;
+
+			// Use Three.js ShapeUtils to determine which paths are holes
+			// Sort by area (largest first = outer shapes)
+			const pathsWithArea = subpaths.map(p => {
+				const points = p.getPoints();
+				const area = THREE.ShapeUtils.area(points);
+				return { path: p, area: Math.abs(area), isClockwise: area < 0 };
+			});
+
+			// Sort by area descending (outer shapes are larger)
+			pathsWithArea.sort((a, b) => b.area - a.area);
+
+			// Build shapes: outer paths contain inner paths as holes
+			const shapes: THREE.Shape[] = [];
+			const usedAsHole = new Set<number>();
+
+			for (let i = 0; i < pathsWithArea.length; i++) {
+				if (usedAsHole.has(i)) continue;
+
+				const outer = pathsWithArea[i];
+				// In our coordinate system (Y flipped), clockwise = outer shape
+				if (!outer.isClockwise) continue;
+
+				const shape = new THREE.Shape(outer.path.getPoints());
+
+				// Find holes for this shape
+				const outerPoints = outer.path.getPoints();
+				for (let j = i + 1; j < pathsWithArea.length; j++) {
+					if (usedAsHole.has(j)) continue;
+
+					const inner = pathsWithArea[j];
+					// Counter-clockwise = hole
+					if (inner.isClockwise) continue;
+
+					// Check if inner is inside outer
+					const innerPoints = inner.path.getPoints();
+					if (innerPoints.length > 0 && isPointInShape(innerPoints[0], outerPoints)) {
+						shape.holes.push(inner.path);
+						usedAsHole.add(j);
+					}
+				}
+
+				shapes.push(shape);
+			}
+
+			// Helper function to check if point is inside shape
+			function isPointInShape(point: THREE.Vector2, shapePoints: THREE.Vector2[]): boolean {
+				let inside = false;
+				for (let i = 0, j = shapePoints.length - 1; i < shapePoints.length; j = i++) {
+					const xi = shapePoints[i].x, yi = shapePoints[i].y;
+					const xj = shapePoints[j].x, yj = shapePoints[j].y;
+					if (((yi > point.y) !== (yj > point.y)) &&
+						(point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi)) {
+						inside = !inside;
+					}
+				}
+				return inside;
+			}
+
+			if (shapes.length === 0) return null;
+
+			// Extrude settings
+			const extrudeSettings = {
+				depth: textDepth,
+				bevelEnabled: true,
+				bevelThickness: 0.03,
+				bevelSize: 0.02,
+				bevelOffset: 0,
+				bevelSegments: 5,
+				curveSegments: 12
+			};
+
+			return new THREE.ExtrudeGeometry(shapes, extrudeSettings);
+		}
+
+		async function updateScene() {
+			// Remove old meshes
+			if (textGroup) {
+				scene.remove(textGroup);
+				textGroup = null;
+			}
+			if (nameplateMesh) {
+				scene.remove(nameplateMesh);
+				nameplateMesh = null;
+			}
+
+			if (!text) return;
+
+			const font = await loadFont(selectedFont);
+			if (!font) return;
+
+			// Create text geometry
+			const fontSize = 80;
+			const textGeometry = createTextGeometry(font, text, fontSize);
+			if (!textGeometry) return;
+
+			// Scale and center the text
+			const scaleFactor = 0.01;
+			textGeometry.scale(scaleFactor, scaleFactor, 1);
+
+			textGeometry.computeBoundingBox();
+			const bbox = textGeometry.boundingBox!;
+			const centerX = -0.5 * (bbox.max.x - bbox.min.x);
+			const centerY = -0.5 * (bbox.max.y - bbox.min.y);
+			textGeometry.translate(centerX, centerY, 0);
+
+			// Recompute bounding box after centering
+			textGeometry.computeBoundingBox();
+			const centeredBbox = textGeometry.boundingBox!;
+
+			// Create text mesh
+			const textMaterial = new THREE.MeshStandardMaterial({
+				color: 0x4488ff,
+				metalness: 0.3,
+				roughness: 0.4
+			});
+
+			textGroup = new THREE.Group();
+			const textMesh = new THREE.Mesh(textGeometry, textMaterial);
+			textGroup.add(textMesh);
+			scene.add(textGroup);
+
+			// Base parameters
+			const basePadding = 0.2;
+			const baseBottomThickness = 0.2;
+			const sampleResolution = 0.02;
+
+			// Extract vertices for bottom contour
+			const positionAttribute = textGeometry.getAttribute('position');
+			const vertices: { x: number; y: number; z: number }[] = [];
+
+			for (let i = 0; i < positionAttribute.count; i++) {
+				vertices.push({
+					x: positionAttribute.getX(i),
+					y: positionAttribute.getY(i),
+					z: positionAttribute.getZ(i)
+				});
+			}
+
+			// Only use front-face vertices (z near 0) for bottom contour
+			const frontVertices = vertices.filter((v) => v.z < 0.05);
+
+			// For each X position, find the LOWEST vertex
+			const startX = centeredBbox.min.x - basePadding;
+			const endX = centeredBbox.max.x + basePadding;
+			const bottomProfile: { x: number; y: number; hasGeometry: boolean }[] = [];
+
+			for (let x = startX; x <= endX; x += sampleResolution) {
+				const tolerance = sampleResolution * 2;
+				const nearbyVertices = frontVertices.filter((v) => Math.abs(v.x - x) < tolerance);
+
+				if (nearbyVertices.length > 0) {
+					const minY = Math.min(...nearbyVertices.map((v) => v.y));
+					bottomProfile.push({ x, y: minY, hasGeometry: true });
+				} else {
+					bottomProfile.push({ x, y: 0, hasGeometry: false });
+				}
+			}
+
+			// Interpolate gaps and cap at baseline
+			// The original baseline (y=0 before centering) moved to centerY after translation
+			// We want the base to cap just below where most letters sit (the baseline)
+			const baselineY = centerY;
+			const maxBaseHeight = baselineY + 0.02;
+
+			for (let i = 0; i < bottomProfile.length; i++) {
+				if (!bottomProfile[i].hasGeometry) {
+					let leftY = maxBaseHeight;
+					let rightY = maxBaseHeight;
+
+					for (let j = i - 1; j >= 0; j--) {
+						if (bottomProfile[j].hasGeometry) {
+							leftY = bottomProfile[j].y;
+							break;
+						}
+					}
+					for (let j = i + 1; j < bottomProfile.length; j++) {
+						if (bottomProfile[j].hasGeometry) {
+							rightY = bottomProfile[j].y;
+							break;
+						}
+					}
+
+					bottomProfile[i].y = Math.min(Math.max(leftY, rightY), maxBaseHeight);
+				}
+			}
+
+			// Cap all points at maxBaseHeight
+			for (let i = 0; i < bottomProfile.length; i++) {
+				if (bottomProfile[i].y > maxBaseHeight) {
+					bottomProfile[i].y = maxBaseHeight;
+				}
+			}
+
+			// Apply smoothing
+			const smoothedProfile: { x: number; y: number }[] = [];
+			const smoothWindow = 2;
+			for (let i = 0; i < bottomProfile.length; i++) {
+				let sumY = 0;
+				let count = 0;
+				for (
+					let j = Math.max(0, i - smoothWindow);
+					j <= Math.min(bottomProfile.length - 1, i + smoothWindow);
+					j++
+				) {
+					sumY += bottomProfile[j].y;
+					count++;
+				}
+				smoothedProfile.push({ x: bottomProfile[i].x, y: sumY / count });
+			}
+
+			// Create the base shape
+			const absoluteMinY = Math.min(...smoothedProfile.map((p) => p.y));
+			const baseShape = new THREE.Shape();
+			const baseBottom = absoluteMinY - baseBottomThickness;
+
+			baseShape.moveTo(smoothedProfile[0].x, baseBottom);
+			baseShape.lineTo(smoothedProfile[smoothedProfile.length - 1].x, baseBottom);
+			baseShape.lineTo(
+				smoothedProfile[smoothedProfile.length - 1].x,
+				smoothedProfile[smoothedProfile.length - 1].y
+			);
+
+			for (let i = smoothedProfile.length - 2; i >= 0; i--) {
+				baseShape.lineTo(smoothedProfile[i].x, smoothedProfile[i].y);
+			}
+			baseShape.closePath();
+
+			const baseExtrudeSettings = {
+				depth: baseDepth,
+				bevelEnabled: true,
+				bevelThickness: 0.015,
+				bevelSize: 0.015,
+				bevelSegments: 2
+			};
+
+			const baseGeometry = new THREE.ExtrudeGeometry(baseShape, baseExtrudeSettings);
+			const baseMaterial = new THREE.MeshStandardMaterial({
+				color: 0x8b4513,
+				metalness: 0.2,
+				roughness: 0.8
+			});
+
+			nameplateMesh = new THREE.Mesh(baseGeometry, baseMaterial);
+			// Position base so its back aligns with text's back
+			// Text: z=0 to z=textDepth (rear at textDepth)
+			// Base: z=0 to z=baseDepth, so we offset by (textDepth - baseDepth) to align rears
+			nameplateMesh.position.set(0, 0, textDepth - baseDepth);
+			scene.add(nameplateMesh);
+		}
+
+		// Initial render
+		updateScene();
+
+		// Set up callback for reactive updates
+		updateCallback = updateScene;
+
+		// Animation loop
+		function animate() {
+			requestAnimationFrame(animate);
+			controls.update();
+			renderer.render(scene, camera);
+		}
+		animate();
+
+		// Handle resize
+		function handleResize() {
+			camera.aspect = container.clientWidth / container.clientHeight;
+			camera.updateProjectionMatrix();
+			renderer.setSize(container.clientWidth, container.clientHeight);
+		}
+		window.addEventListener('resize', handleResize);
+
+		// Cleanup
+		return () => {
+			updateCallback = null;
+			window.removeEventListener('resize', handleResize);
+			renderer.dispose();
+			controls.dispose();
+		};
+	});
+</script>
+
+<div class="wrapper">
+	<div class="controls">
+		<h3>3D Nameplate Generator</h3>
+		<p class="description">
+			Uses opentype.js with @fontsource fonts. Automatic kerning and dynamic text generation.
+		</p>
+		<div class="input-group">
+			<label for="text1">Text:</label>
+			<input
+				id="text1"
+				type="text"
+				value={text}
+				oninput={handleTextInput}
+				maxlength="20"
+				style="font-family: {fonts[selectedFont]?.family || 'sans-serif'}"
+			/>
+		</div>
+		<div class="input-group">
+			<label for="font1">Font:</label>
+			<select id="font1" value={selectedFont} onchange={handleFontChange}>
+				{#each Object.keys(fonts) as fontName (fontName)}
+					<option value={fontName} style="font-family: {fonts[fontName].family}">{fontName}</option>
+				{/each}
+			</select>
+		</div>
+	</div>
+	<div class="viewport" bind:this={container}></div>
+</div>
+
+<style>
+	.wrapper {
+		display: flex;
+		gap: 1rem;
+		height: 600px;
+		border: 1px solid #444;
+		border-radius: 8px;
+		overflow: hidden;
+		background: #1a1a1a;
+	}
+
+	.controls {
+		flex: 0 0 300px;
+		padding: 1.5rem;
+		background: #2a2a2a;
+		overflow-y: auto;
+	}
+
+	.viewport {
+		flex: 1;
+		position: relative;
+	}
+
+	h3 {
+		margin: 0 0 0.5rem 0;
+		color: #4488ff;
+		font-size: 1.2rem;
+	}
+
+	.description {
+		margin: 0 0 1rem 0;
+		color: #aaa;
+		font-size: 0.9rem;
+		line-height: 1.4;
+	}
+
+	.input-group {
+		margin-bottom: 1rem;
+	}
+
+	label {
+		display: block;
+		margin-bottom: 0.5rem;
+		color: #ddd;
+		font-weight: 500;
+	}
+
+	input,
+	select {
+		width: 100%;
+		padding: 0.5rem;
+		background: #1a1a1a;
+		border: 1px solid #444;
+		border-radius: 4px;
+		color: #fff;
+		font-size: 1rem;
+	}
+
+	input:focus,
+	select:focus {
+		outline: none;
+		border-color: #4488ff;
+	}
+
+	select {
+		cursor: pointer;
+	}
+
+	option {
+		background: #1a1a1a;
+		color: #fff;
+	}
+</style>
