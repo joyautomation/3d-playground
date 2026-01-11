@@ -346,7 +346,8 @@
 
 			// Base parameters
 			const basePadding = 0.1; // ~3mm padding on left/right
-			const baseBottomThickness = 0.05; // ~3mm below deepest letter
+			const baseBottomThickness = 0.1; // 6.35mm minimum thickness below deepest letter
+			const baseOverlap = 0.03; // Overlap into text geometry for 3D printing
 			const sampleResolution = 0.02;
 
 			// Extract vertices for bottom contour
@@ -375,7 +376,8 @@
 
 				if (nearbyVertices.length > 0) {
 					const minY = Math.min(...nearbyVertices.map((v) => v.y));
-					bottomProfile.push({ x, y: minY, hasGeometry: true });
+					// Add overlap to raise base into text geometry for 3D printing
+					bottomProfile.push({ x, y: minY + baseOverlap, hasGeometry: true });
 				} else {
 					bottomProfile.push({ x, y: 0, hasGeometry: false });
 				}
