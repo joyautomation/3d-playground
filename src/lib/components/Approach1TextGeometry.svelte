@@ -17,7 +17,10 @@
 	let container: HTMLDivElement;
 	let text = $state('JOYJA');
 	let selectedFont = $state('Lobster');
+	let isOrthographic = $state(false);
+	let currentView = $state('perspective');
 	let updateCallback: (() => void) | null = null;
+	let setCameraViewCallback: ((view: string) => void) | null = null;
 
 	// Available fonts with their WOFF file paths
 	const fonts: Record<string, { path: string; family: string }> = {
@@ -54,14 +57,25 @@
 		const scene = new THREE.Scene();
 		scene.background = new THREE.Color(0x222222);
 
-		// Camera
-		const camera = new THREE.PerspectiveCamera(
-			75,
-			container.clientWidth / container.clientHeight,
+		const aspect = container.clientWidth / container.clientHeight;
+		const frustumSize = 4;
+
+		// Perspective Camera
+		const perspectiveCamera = new THREE.PerspectiveCamera(75, aspect, 0.1, 1000);
+		perspectiveCamera.position.set(0, 0, 5);
+
+		// Orthographic Camera
+		const orthographicCamera = new THREE.OrthographicCamera(
+			(-frustumSize * aspect) / 2,
+			(frustumSize * aspect) / 2,
+			frustumSize / 2,
+			-frustumSize / 2,
 			0.1,
 			1000
 		);
-		camera.position.set(0, 0, 5);
+		orthographicCamera.position.set(0, 0, 5);
+
+		let activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera = perspectiveCamera;
 
 		// Renderer
 		const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -69,8 +83,71 @@
 		container.appendChild(renderer.domElement);
 
 		// Controls
-		const controls = new OrbitControls(camera, renderer.domElement);
+		let controls = new OrbitControls(activeCamera, renderer.domElement);
 		controls.enableDamping = true;
+
+		// Camera view function
+		function setCameraView(view: string) {
+			const distance = 5;
+			currentView = view;
+
+			// Determine if switching to orthographic
+			const useOrtho = view !== 'perspective';
+			isOrthographic = useOrtho;
+
+			// Switch camera
+			const wasOrtho = activeCamera === orthographicCamera;
+			if (useOrtho && !wasOrtho) {
+				activeCamera = orthographicCamera;
+				controls.dispose();
+				controls = new OrbitControls(activeCamera, renderer.domElement);
+				controls.enableDamping = true;
+			} else if (!useOrtho && wasOrtho) {
+				activeCamera = perspectiveCamera;
+				controls.dispose();
+				controls = new OrbitControls(activeCamera, renderer.domElement);
+				controls.enableDamping = true;
+			}
+
+			// Set camera position based on view
+			switch (view) {
+				case 'front':
+					activeCamera.position.set(0, 0, distance);
+					activeCamera.up.set(0, 1, 0);
+					break;
+				case 'back':
+					activeCamera.position.set(0, 0, -distance);
+					activeCamera.up.set(0, 1, 0);
+					break;
+				case 'top':
+					activeCamera.position.set(0, distance, 0);
+					activeCamera.up.set(0, 0, -1);
+					break;
+				case 'bottom':
+					activeCamera.position.set(0, -distance, 0);
+					activeCamera.up.set(0, 0, 1);
+					break;
+				case 'left':
+					activeCamera.position.set(-distance, 0, 0);
+					activeCamera.up.set(0, 1, 0);
+					break;
+				case 'right':
+					activeCamera.position.set(distance, 0, 0);
+					activeCamera.up.set(0, 1, 0);
+					break;
+				case 'perspective':
+				default:
+					activeCamera.position.set(0, 0, distance);
+					activeCamera.up.set(0, 1, 0);
+					break;
+			}
+
+			controls.target.set(0, 0, 0);
+			controls.update();
+		}
+
+		// Expose camera view function
+		setCameraViewCallback = setCameraView;
 
 		// Lighting
 		const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -143,7 +220,7 @@
 
 			// Use Three.js ShapeUtils to determine which paths are holes
 			// Sort by area (largest first = outer shapes)
-			const pathsWithArea = subpaths.map(p => {
+			const pathsWithArea = subpaths.map((p) => {
 				const points = p.getPoints();
 				const area = THREE.ShapeUtils.area(points);
 				return { path: p, area: Math.abs(area), isClockwise: area < 0 };
@@ -189,10 +266,14 @@
 			function isPointInShape(point: THREE.Vector2, shapePoints: THREE.Vector2[]): boolean {
 				let inside = false;
 				for (let i = 0, j = shapePoints.length - 1; i < shapePoints.length; j = i++) {
-					const xi = shapePoints[i].x, yi = shapePoints[i].y;
-					const xj = shapePoints[j].x, yj = shapePoints[j].y;
-					if (((yi > point.y) !== (yj > point.y)) &&
-						(point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi)) {
+					const xi = shapePoints[i].x,
+						yi = shapePoints[i].y;
+					const xj = shapePoints[j].x,
+						yj = shapePoints[j].y;
+					if (
+						yi > point.y !== yj > point.y &&
+						point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi
+					) {
 						inside = !inside;
 					}
 				}
@@ -244,6 +325,7 @@
 			const bbox = textGeometry.boundingBox!;
 			const centerX = -0.5 * (bbox.max.x - bbox.min.x);
 			const centerY = -0.5 * (bbox.max.y - bbox.min.y);
+			// Center in X and Y only, Z stays at 0 (back face at z=0, front at z=textDepth)
 			textGeometry.translate(centerX, centerY, 0);
 
 			// Recompute bounding box after centering
@@ -263,8 +345,8 @@
 			scene.add(textGroup);
 
 			// Base parameters
-			const basePadding = 0.2;
-			const baseBottomThickness = 0.2;
+			const basePadding = 0.1; // ~3mm padding on left/right
+			const baseBottomThickness = 0.05; // ~3mm below deepest letter
 			const sampleResolution = 0.02;
 
 			// Extract vertices for bottom contour
@@ -279,7 +361,7 @@
 				});
 			}
 
-			// Only use front-face vertices (z near 0) for bottom contour
+			// Only use back-face vertices (z near 0) for bottom contour
 			const frontVertices = vertices.filter((v) => v.z < 0.05);
 
 			// For each X position, find the LOWEST vertex
@@ -370,10 +452,7 @@
 
 			const baseExtrudeSettings = {
 				depth: baseDepth,
-				bevelEnabled: true,
-				bevelThickness: 0.015,
-				bevelSize: 0.015,
-				bevelSegments: 2
+				bevelEnabled: false // Perpendicular side walls
 			};
 
 			const baseGeometry = new THREE.ExtrudeGeometry(baseShape, baseExtrudeSettings);
@@ -384,10 +463,11 @@
 			});
 
 			nameplateMesh = new THREE.Mesh(baseGeometry, baseMaterial);
-			// Position base so its back aligns with text's back
-			// Text: z=0 to z=textDepth (rear at textDepth)
-			// Base: z=0 to z=baseDepth, so we offset by (textDepth - baseDepth) to align rears
-			nameplateMesh.position.set(0, 0, textDepth - baseDepth);
+			// Both text and base have back faces at z=0
+			// Text extends to z=textDepth (0.2), base extends to z=baseDepth (0.4)
+			// Base protrudes forward past text
+			// Offset base backward to align with text's beveled back face
+			nameplateMesh.position.set(0, 0, -0.03);
 			scene.add(nameplateMesh);
 		}
 
@@ -401,14 +481,25 @@
 		function animate() {
 			requestAnimationFrame(animate);
 			controls.update();
-			renderer.render(scene, camera);
+			renderer.render(scene, activeCamera);
 		}
 		animate();
 
 		// Handle resize
 		function handleResize() {
-			camera.aspect = container.clientWidth / container.clientHeight;
-			camera.updateProjectionMatrix();
+			const newAspect = container.clientWidth / container.clientHeight;
+
+			// Update perspective camera
+			perspectiveCamera.aspect = newAspect;
+			perspectiveCamera.updateProjectionMatrix();
+
+			// Update orthographic camera
+			orthographicCamera.left = (-frustumSize * newAspect) / 2;
+			orthographicCamera.right = (frustumSize * newAspect) / 2;
+			orthographicCamera.top = frustumSize / 2;
+			orthographicCamera.bottom = -frustumSize / 2;
+			orthographicCamera.updateProjectionMatrix();
+
 			renderer.setSize(container.clientWidth, container.clientHeight);
 		}
 		window.addEventListener('resize', handleResize);
@@ -416,6 +507,7 @@
 		// Cleanup
 		return () => {
 			updateCallback = null;
+			setCameraViewCallback = null;
 			window.removeEventListener('resize', handleResize);
 			renderer.dispose();
 			controls.dispose();
@@ -447,6 +539,49 @@
 					<option value={fontName} style="font-family: {fonts[fontName].family}">{fontName}</option>
 				{/each}
 			</select>
+		</div>
+
+		<div class="view-controls">
+			<span class="view-label">Camera View:</span>
+			<div class="view-buttons">
+				<button
+					class:active={currentView === 'perspective'}
+					onclick={() => setCameraViewCallback?.('perspective')}
+				>
+					3D
+				</button>
+				<button
+					class:active={currentView === 'front'}
+					onclick={() => setCameraViewCallback?.('front')}
+				>
+					Front
+				</button>
+				<button
+					class:active={currentView === 'back'}
+					onclick={() => setCameraViewCallback?.('back')}
+				>
+					Back
+				</button>
+				<button
+					class:active={currentView === 'top'}
+					onclick={() => setCameraViewCallback?.('top')}
+				>
+					Top
+				</button>
+				<button
+					class:active={currentView === 'left'}
+					onclick={() => setCameraViewCallback?.('left')}
+				>
+					Left
+				</button>
+				<button
+					class:active={currentView === 'right'}
+					onclick={() => setCameraViewCallback?.('right')}
+				>
+					Right
+				</button>
+			</div>
+			<p class="view-hint">{isOrthographic ? 'Orthographic' : 'Perspective'}</p>
 		</div>
 	</div>
 	<div class="viewport" bind:this={container}></div>
@@ -523,5 +658,54 @@
 	option {
 		background: #1a1a1a;
 		color: #fff;
+	}
+
+	.view-controls {
+		margin-top: 1.5rem;
+		padding-top: 1rem;
+		border-top: 1px solid #444;
+	}
+
+	.view-label {
+		display: block;
+		margin-bottom: 0.5rem;
+		color: #ddd;
+		font-weight: 500;
+	}
+
+	.view-buttons {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 0.5rem;
+	}
+
+	.view-buttons button {
+		padding: 0.5rem;
+		background: #1a1a1a;
+		border: 1px solid #444;
+		border-radius: 4px;
+		color: #ccc;
+		font-size: 0.85rem;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+
+	.view-buttons button:hover {
+		background: #333;
+		border-color: #666;
+		color: #fff;
+	}
+
+	.view-buttons button.active {
+		background: #4488ff;
+		border-color: #4488ff;
+		color: #fff;
+	}
+
+	.view-hint {
+		margin: 0.5rem 0 0 0;
+		font-size: 0.75rem;
+		color: #888;
+		text-align: center;
 	}
 </style>
