@@ -359,7 +359,6 @@
 					if (dotCenterX >= cb.minX && dotCenterX <= cb.maxX) {
 						charMinX = cb.minX;
 						charMaxX = cb.maxX;
-						console.log(`Dot at x=${dotCenterX.toFixed(1)} belongs to '${cb.char}' (${cb.minX.toFixed(1)} - ${cb.maxX.toFixed(1)})`);
 						break;
 					}
 				}
@@ -377,8 +376,6 @@
 						}
 					}
 				}
-
-				console.log(`Found ${allOtherPoints.length} candidate stem points within character bounds`);
 
 				// Find the center of the stem top by finding left and right edges
 				let stemTopPoint: { x: number; y: number } | null = null;
@@ -443,8 +440,6 @@
 						stemTop: new THREE.Vector2(stemConnectionX, stemConnectionY),
 						width: supportWidth
 					});
-
-					console.log('Support created:', { supportWidth: supportWidth.toFixed(1), stemWidth: stemWidth.toFixed(1), dotWidth: dotWidth.toFixed(1) });
 				}
 			}
 
@@ -513,7 +508,6 @@
 			// Create support meshes for floating dots (like on 'i')
 			const supportDepth = textDepth / 2;
 
-			console.log(`Creating ${supports.length} support(s)`);
 			for (const support of supports) {
 				// Scale support coordinates and width to match text
 				const dotX = support.dotBottom.x * scaleFactor + centerX;
