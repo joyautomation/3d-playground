@@ -162,11 +162,9 @@
 		let currentFont: opentypejs.Font | null = null;
 		let loadedFontName: string | null = null;
 
-		// Depth parameters (text is half the base depth, accounting for bevel)
+		// Depth parameters (text is half the base depth)
 		const baseDepth = 0.4;
-		const bevelThickness = 0.03;
-		const textDepth = baseDepth / 2 - bevelThickness * 2;
-		console.log('Depths:', { baseDepth, textDepth, totalTextDepth: textDepth + bevelThickness * 2 });
+		const textDepth = baseDepth / 2;
 
 		async function loadFont(fontName: string): Promise<opentypejs.Font | null> {
 			if (loadedFontName === fontName && currentFont) {
@@ -287,11 +285,7 @@
 			// Extrude settings
 			const extrudeSettings = {
 				depth: textDepth,
-				bevelEnabled: true,
-				bevelThickness: bevelThickness,
-				bevelSize: 0.02,
-				bevelOffset: 0,
-				bevelSegments: 5,
+				bevelEnabled: false,
 				curveSegments: 12
 			};
 
@@ -513,9 +507,7 @@
 			nameplateMesh = new THREE.Mesh(baseGeometry, baseMaterial);
 			// Both text and base have back faces at z=0
 			// Text extends to z=textDepth (0.2), base extends to z=baseDepth (0.4)
-			// Base protrudes forward past text
-			// Offset base backward to align with text's beveled back face
-			nameplateMesh.position.set(0, 0, -0.03);
+			// Base protrudes forward past text by textDepth (flush at back)
 			scene.add(nameplateMesh);
 		}
 
