@@ -16,6 +16,7 @@
     "npm:@sveltejs/kit@^2.49.1": "2.49.4_@sveltejs+vite-plugin-svelte@6.2.4__svelte@5.46.1___acorn@8.15.0__vite@7.3.1___@types+node@22.19.5___picomatch@4.0.3__@types+node@22.19.5_svelte@5.46.1__acorn@8.15.0_typescript@5.9.3_vite@7.3.1__@types+node@22.19.5__picomatch@4.0.3_acorn@8.15.0_@types+node@22.19.5",
     "npm:@sveltejs/vite-plugin-svelte@^6.2.1": "6.2.4_svelte@5.46.1__acorn@8.15.0_vite@7.3.1__@types+node@22.19.5__picomatch@4.0.3_@types+node@22.19.5",
     "npm:@types/node@22": "22.19.5",
+    "npm:@types/opentype@^0.0.4": "0.0.4",
     "npm:@types/three@0.182": "0.182.0",
     "npm:@vitest/browser-playwright@^4.0.15": "4.0.16_playwright@1.57.0_vitest@4.0.16__@types+node@22.19.5__@vitest+browser-playwright@4.0.16__playwright@1.57.0__vite@7.3.1___@types+node@22.19.5___picomatch@4.0.3_vite@7.3.1__@types+node@22.19.5__picomatch@4.0.3_@types+node@22.19.5",
     "npm:eslint-config-prettier@^10.1.8": "10.1.8_eslint@9.39.2",
@@ -584,6 +585,10 @@
       "dependencies": [
         "undici-types"
       ]
+    },
+    "@types/opentype@0.0.4": {
+      "integrity": "sha512-O/ROlBSXPLm3bxWwqrFtOmeulWv1jaSsqXYFZA6mWEnJLQ6/lgQDEiuZFRoqIKetFaNrovj+N3NyWPthLTYk0w==",
+      "deprecated": true
     },
     "@types/resolve@1.20.2": {
       "integrity": "sha512-60BCwRFOZCQhDncwQdxxeOEEkbc5dIMccYLwbxsS4TUNeVECQ/pBJ0j09mrHOl/JJvpRPGwO9SvE4nR2Nb/a4Q=="
@@ -1768,6 +1773,7 @@
         "npm:@sveltejs/kit@^2.49.1",
         "npm:@sveltejs/vite-plugin-svelte@^6.2.1",
         "npm:@types/node@22",
+        "npm:@types/opentype@^0.0.4",
         "npm:@types/three@0.182",
         "npm:@vitest/browser-playwright@^4.0.15",
         "npm:eslint-config-prettier@^10.1.8",

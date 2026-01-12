@@ -159,14 +159,16 @@
 
 		let textGroup: THREE.Group | null = null;
 		let nameplateMesh: THREE.Mesh | null = null;
-		let currentFont: opentype.Font | null = null;
+		let currentFont: opentypejs.Font | null = null;
 		let loadedFontName: string | null = null;
 
-		// Depth parameters (12.7mm text, 25.4mm base at current scale)
-		const textDepth = 0.2;
+		// Depth parameters (text is half the base depth, accounting for bevel)
 		const baseDepth = 0.4;
+		const bevelThickness = 0.03;
+		const textDepth = baseDepth / 2 - bevelThickness * 2;
+		console.log('Depths:', { baseDepth, textDepth, totalTextDepth: textDepth + bevelThickness * 2 });
 
-		async function loadFont(fontName: string): Promise<opentype.Font | null> {
+		async function loadFont(fontName: string): Promise<opentypejs.Font | null> {
 			if (loadedFontName === fontName && currentFont) {
 				return currentFont;
 			}
@@ -187,7 +189,7 @@
 		}
 
 		function createTextGeometry(
-			font: opentype.Font,
+			font: opentypejs.Font,
 			textString: string,
 			fontSize: number
 		): THREE.ExtrudeGeometry | null {
@@ -203,14 +205,14 @@
 			for (const cmd of path.commands) {
 				if (cmd.type === 'M') {
 					currentPath = new THREE.Path();
-					currentPath.moveTo(cmd.x, -cmd.y);
+					currentPath.moveTo(cmd.x!, -cmd.y!);
 					subpaths.push(currentPath);
 				} else if (cmd.type === 'L' && currentPath) {
-					currentPath.lineTo(cmd.x, -cmd.y);
+					currentPath.lineTo(cmd.x!, -cmd.y!);
 				} else if (cmd.type === 'C' && currentPath) {
-					currentPath.bezierCurveTo(cmd.x1, -cmd.y1, cmd.x2, -cmd.y2, cmd.x, -cmd.y);
+					currentPath.bezierCurveTo(cmd.x1!, -cmd.y1!, cmd.x2!, -cmd.y2!, cmd.x!, -cmd.y!);
 				} else if (cmd.type === 'Q' && currentPath) {
-					currentPath.quadraticCurveTo(cmd.x1, -cmd.y1, cmd.x, -cmd.y);
+					currentPath.quadraticCurveTo(cmd.x1!, -cmd.y1!, cmd.x!, -cmd.y!);
 				} else if (cmd.type === 'Z' && currentPath) {
 					currentPath.closePath();
 				}
@@ -286,7 +288,7 @@
 			const extrudeSettings = {
 				depth: textDepth,
 				bevelEnabled: true,
-				bevelThickness: 0.03,
+				bevelThickness: bevelThickness,
 				bevelSize: 0.02,
 				bevelOffset: 0,
 				bevelSegments: 5,
@@ -345,9 +347,9 @@
 			scene.add(textGroup);
 
 			// Base parameters
-			const basePadding = 0.1; // ~3mm padding on left/right
+			const basePadding = 0.2; // ~3mm padding on left/right
 			const baseBottomThickness = 0.1; // 6.35mm minimum thickness below deepest letter
-			const baseOverlap = 0.03; // Overlap into text geometry for 3D printing
+			const baseOverlap = 0.01; // Overlap into text geometry for 3D printing
 			const sampleResolution = 0.02;
 
 			// Extract vertices for bottom contour
@@ -420,7 +422,7 @@
 
 			// Apply smoothing
 			const smoothedProfile: { x: number; y: number }[] = [];
-			const smoothWindow = 2;
+			const smoothWindow = 3;
 			for (let i = 0; i < bottomProfile.length; i++) {
 				let sumY = 0;
 				let count = 0;
@@ -435,21 +437,65 @@
 				smoothedProfile.push({ x: bottomProfile[i].x, y: sumY / count });
 			}
 
-			// Create the base shape
+			// Create the base shape with rounded corners
 			const absoluteMinY = Math.min(...smoothedProfile.map((p) => p.y));
 			const baseShape = new THREE.Shape();
 			const baseBottom = absoluteMinY - baseBottomThickness;
+			const curveWidth = 0.04; // Radius for rounded corners
 
-			baseShape.moveTo(smoothedProfile[0].x, baseBottom);
-			baseShape.lineTo(smoothedProfile[smoothedProfile.length - 1].x, baseBottom);
-			baseShape.lineTo(
-				smoothedProfile[smoothedProfile.length - 1].x,
-				smoothedProfile[smoothedProfile.length - 1].y
-			);
+			const leftX = smoothedProfile[0].x;
+			const rightX = smoothedProfile[smoothedProfile.length - 1].x;
+			const topLeftY = smoothedProfile[0].y;
+			const topRightY = smoothedProfile[smoothedProfile.length - 1].y;
 
-			for (let i = smoothedProfile.length - 2; i >= 0; i--) {
+			// Find the contour indices where curves transition (at curveWidth from edges)
+			let rightCurveIndex = smoothedProfile.length - 1;
+			for (let i = smoothedProfile.length - 1; i >= 0; i--) {
+				if (smoothedProfile[i].x <= rightX - curveWidth) {
+					rightCurveIndex = i;
+					break;
+				}
+			}
+			let leftCurveIndex = 0;
+			for (let i = 0; i < smoothedProfile.length; i++) {
+				if (smoothedProfile[i].x >= leftX + curveWidth) {
+					leftCurveIndex = i;
+					break;
+				}
+			}
+
+			const rightCurveY = smoothedProfile[rightCurveIndex].y;
+			const leftCurveY = smoothedProfile[leftCurveIndex].y;
+
+			// Start at bottom-left corner (after curve)
+			baseShape.moveTo(leftX + curveWidth, baseBottom);
+
+			// Bottom edge to bottom-right corner
+			baseShape.lineTo(rightX - curveWidth, baseBottom);
+
+			// Bottom-right corner curve (curve up)
+			baseShape.quadraticCurveTo(rightX, baseBottom, rightX, baseBottom + curveWidth);
+
+			// Right edge going up to top-right corner
+			baseShape.lineTo(rightX, topRightY - curveWidth);
+
+			// Top-right corner curve (curve left into contour)
+			baseShape.quadraticCurveTo(rightX, topRightY, rightX - curveWidth, rightCurveY);
+
+			// Follow the contour in reverse (from rightCurveIndex to leftCurveIndex)
+			for (let i = rightCurveIndex; i >= leftCurveIndex; i--) {
 				baseShape.lineTo(smoothedProfile[i].x, smoothedProfile[i].y);
 			}
+
+			// Top-left corner curve (curve down from contour)
+			baseShape.quadraticCurveTo(leftX, leftCurveY, leftX, leftCurveY - curveWidth);
+
+			// Left edge going down to bottom-left corner
+			baseShape.lineTo(leftX, baseBottom + curveWidth);
+
+			// Bottom-left corner curve (curve right back to start)
+			baseShape.quadraticCurveTo(leftX, baseBottom, leftX + curveWidth, baseBottom);
+
 			baseShape.closePath();
 
 			const baseExtrudeSettings = {
@@ -564,10 +610,7 @@
 				>
 					Back
 				</button>
-				<button
-					class:active={currentView === 'top'}
-					onclick={() => setCameraViewCallback?.('top')}
-				>
+				<button class:active={currentView === 'top'} onclick={() => setCameraViewCallback?.('top')}>
 					Top
 				</button>
 				<button
