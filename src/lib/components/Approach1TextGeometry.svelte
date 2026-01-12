@@ -15,8 +15,8 @@
 	import '@fontsource/bangers';
 
 	let container: HTMLDivElement;
-	let text = $state('JOYJA');
-	let selectedFont = $state('Lobster');
+	let text = $state('something');
+	let selectedFont = $state('Pacifico');
 	let isOrthographic = $state(false);
 	let currentView = $state('perspective');
 	let updateCallback: (() => void) | null = null;
@@ -186,11 +186,30 @@
 			}
 		}
 
+		// Helper to compute shape bounding box
+		function getShapeBounds(shape: THREE.Shape): { minX: number; maxX: number; minY: number; maxY: number; centerX: number; centerY: number } {
+			const points = shape.getPoints();
+			let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+			for (const p of points) {
+				minX = Math.min(minX, p.x);
+				maxX = Math.max(maxX, p.x);
+				minY = Math.min(minY, p.y);
+				maxY = Math.max(maxY, p.y);
+			}
+			return { minX, maxX, minY, maxY, centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2 };
+		}
+
+		// Result type for text geometry creation
+		type TextGeometryResult = {
+			geometry: THREE.ExtrudeGeometry;
+			supports: Array<{ dotBottom: THREE.Vector2; stemTop: THREE.Vector2; width: number }>;
+		} | null;
+
 		function createTextGeometry(
 			font: opentypejs.Font,
 			textString: string,
 			fontSize: number
-		): THREE.ExtrudeGeometry | null {
+		): TextGeometryResult {
 			if (!textString) return null;
 
 			// Get the full path for the text (handles kerning automatically)
@@ -282,6 +301,153 @@
 
 			if (shapes.length === 0) return null;
 
+			// Get character positions from opentype.js to constrain dot-to-stem search
+			// This ensures we only look for stems within the same letter as the dot
+			const charBounds: Array<{ char: string; minX: number; maxX: number }> = [];
+			let xPos = 0;
+			for (let ci = 0; ci < textString.length; ci++) {
+				const char = textString[ci];
+				const glyph = font.charToGlyph(char);
+				const advance = (glyph.advanceWidth || 0) * (fontSize / font.unitsPerEm);
+
+				// Get kerning with previous character
+				if (ci > 0) {
+					const prevChar = textString[ci - 1];
+					const kerning = font.getKerningValue(font.charToGlyph(prevChar), glyph);
+					xPos += kerning * (fontSize / font.unitsPerEm);
+				}
+
+				charBounds.push({
+					char,
+					minX: xPos,
+					maxX: xPos + advance
+				});
+				xPos += advance;
+			}
+
+			// Detect floating dots and find their supports
+			const supports: Array<{ dotBottom: THREE.Vector2; stemTop: THREE.Vector2; width: number }> = [];
+			const shapeBounds = shapes.map(s => ({ shape: s, bounds: getShapeBounds(s) }));
+			type ShapeBoundsItem = { shape: THREE.Shape; bounds: ReturnType<typeof getShapeBounds> };
+
+			// Calculate average shape area to identify "small" shapes (dots)
+			const areas = shapeBounds.map(sb => {
+				const b = sb.bounds;
+				return (b.maxX - b.minX) * (b.maxY - b.minY);
+			});
+			const avgArea = areas.reduce((a, b) => a + b, 0) / areas.length;
+			// Use a more permissive threshold - dots can vary in size across fonts
+			const dotThreshold = avgArea * 0.25;
+
+			for (let i = 0; i < shapeBounds.length; i++) {
+				const dot: ShapeBoundsItem = shapeBounds[i];
+				const dotArea = areas[i];
+
+				// Skip if not a small shape (potential dot)
+				if (dotArea > dotThreshold) continue;
+
+				const dotCenterX = dot.bounds.centerX;
+				const dotCenterY = dot.bounds.centerY;
+				const dotBottom = dot.bounds.minY;
+				const dotWidth = dot.bounds.maxX - dot.bounds.minX;
+				const dotHeight = dot.bounds.maxY - dot.bounds.minY;
+
+				// Find which character this dot belongs to based on X position
+				let charMinX = -Infinity;
+				let charMaxX = Infinity;
+				for (const cb of charBounds) {
+					if (dotCenterX >= cb.minX && dotCenterX <= cb.maxX) {
+						charMinX = cb.minX;
+						charMaxX = cb.maxX;
+						console.log(`Dot at x=${dotCenterX.toFixed(1)} belongs to '${cb.char}' (${cb.minX.toFixed(1)} - ${cb.maxX.toFixed(1)})`);
+						break;
+					}
+				}
+
+				// Collect points from other shapes, but ONLY within this character's X bounds
+				const allOtherPoints: { x: number; y: number }[] = [];
+				for (let j = 0; j < shapes.length; j++) {
+					if (j === i) continue;
+					const otherShape = shapes[j];
+					const points = otherShape.getPoints(100);
+					for (const pt of points) {
+						// Only consider points below the dot AND within the character's X bounds
+						if (pt.y < dotBottom && pt.x >= charMinX && pt.x <= charMaxX) {
+							allOtherPoints.push({ x: pt.x, y: pt.y });
+						}
+					}
+				}
+
+				console.log(`Found ${allOtherPoints.length} candidate stem points within character bounds`);
+
+				// Find the center of the stem top by finding left and right edges
+				let stemTopPoint: { x: number; y: number } | null = null;
+				const maxVerticalDist = Math.max(dotHeight * 6, dotWidth * 6);
+
+				// First pass: find the highest Y
+				let globalHighestY = -Infinity;
+				for (const pt of allOtherPoints) {
+					if (dotBottom - pt.y <= maxVerticalDist && pt.y > globalHighestY) {
+						globalHighestY = pt.y;
+					}
+				}
+
+				// Second pass: collect all points near the top to find stem edges
+				const topThreshold = globalHighestY - (dotBottom - globalHighestY) * 0.15;
+				const topPoints: { x: number; y: number }[] = [];
+
+				for (const pt of allOtherPoints) {
+					if (pt.y < topThreshold) continue;
+					if (dotBottom - pt.y > maxVerticalDist) continue;
+					topPoints.push(pt);
+				}
+
+				if (topPoints.length > 0) {
+					// Find the leftmost and rightmost X among top points
+					let minX = Infinity;
+					let maxX = -Infinity;
+					let avgY = 0;
+
+					for (const pt of topPoints) {
+						minX = Math.min(minX, pt.x);
+						maxX = Math.max(maxX, pt.x);
+						avgY += pt.y;
+					}
+					avgY /= topPoints.length;
+
+					// Center the stem connection between the two edges
+					const centerX = (minX + maxX) / 2;
+					const stemWidth = maxX - minX;
+
+					// Support width is the smaller of dot width or stem width
+					const supportWidth = Math.min(dotWidth, stemWidth);
+
+					const dirX = centerX - dotCenterX;
+					const dirY = avgY - dotCenterY;
+					const dirLen = Math.sqrt(dirX * dirX + dirY * dirY);
+					const normX = dirX / dirLen;
+					const normY = dirY / dirLen;
+
+					const dotRadius = Math.min(dotWidth, dotHeight) / 2;
+
+					// Connection points with generous overlap into geometry
+					const dotConnectionX = dotCenterX + normX * dotRadius * 0.5;
+					const dotConnectionY = dotCenterY + normY * dotRadius * 0.5;
+					// Generous overlap into stem (50% of stem width)
+					const overlapAmount = stemWidth * 0.5;
+					const stemConnectionX = centerX + normX * overlapAmount;
+					const stemConnectionY = avgY + normY * overlapAmount;
+
+					supports.push({
+						dotBottom: new THREE.Vector2(dotConnectionX, dotConnectionY),
+						stemTop: new THREE.Vector2(stemConnectionX, stemConnectionY),
+						width: supportWidth
+					});
+
+					console.log('Support created:', { supportWidth: supportWidth.toFixed(1), stemWidth: stemWidth.toFixed(1), dotWidth: dotWidth.toFixed(1) });
+				}
+			}
+
 			// Extrude settings
 			const extrudeSettings = {
 				depth: textDepth,
@@ -289,7 +455,10 @@
 				curveSegments: 12
 			};
 
-			return new THREE.ExtrudeGeometry(shapes, extrudeSettings);
+			return {
+				geometry: new THREE.ExtrudeGeometry(shapes, extrudeSettings),
+				supports
+			};
 		}
 
 		async function updateScene() {
@@ -310,8 +479,10 @@
 
 			// Create text geometry
 			const fontSize = 80;
-			const textGeometry = createTextGeometry(font, text, fontSize);
-			if (!textGeometry) return;
+			const textResult = createTextGeometry(font, text, fontSize);
+			if (!textResult) return;
+
+			const { geometry: textGeometry, supports } = textResult;
 
 			// Scale and center the text
 			const scaleFactor = 0.01;
@@ -338,6 +509,46 @@
 			textGroup = new THREE.Group();
 			const textMesh = new THREE.Mesh(textGeometry, textMaterial);
 			textGroup.add(textMesh);
+
+			// Create support meshes for floating dots (like on 'i')
+			const supportDepth = textDepth / 2;
+
+			console.log(`Creating ${supports.length} support(s)`);
+			for (const support of supports) {
+				// Scale support coordinates and width to match text
+				const dotX = support.dotBottom.x * scaleFactor + centerX;
+				const dotY = support.dotBottom.y * scaleFactor + centerY;
+				const stemX = support.stemTop.x * scaleFactor + centerX;
+				const stemY = support.stemTop.y * scaleFactor + centerY;
+				const supportWidth = support.width * scaleFactor;
+
+				// Calculate perpendicular direction for support width
+				const dx = stemX - dotX;
+				const dy = stemY - dotY;
+				const length = Math.sqrt(dx * dx + dy * dy);
+
+				// Perpendicular unit vector (rotated 90 degrees)
+				const perpX = (-dy / length) * (supportWidth / 2);
+				const perpY = (dx / length) * (supportWidth / 2);
+
+				// Create support shape as a quadrilateral connecting dot to stem
+				// Winding order: counter-clockwise for THREE.Shape
+				const supportShape = new THREE.Shape();
+				supportShape.moveTo(dotX - perpX, dotY - perpY);   // Start at dot left
+				supportShape.lineTo(stemX - perpX, stemY - perpY); // Go to stem left
+				supportShape.lineTo(stemX + perpX, stemY + perpY); // Go to stem right
+				supportShape.lineTo(dotX + perpX, dotY + perpY);   // Go to dot right
+				supportShape.closePath();
+
+				const supportGeometry = new THREE.ExtrudeGeometry(supportShape, {
+					depth: supportDepth,
+					bevelEnabled: false
+				});
+
+				const supportMesh = new THREE.Mesh(supportGeometry, textMaterial);
+				textGroup.add(supportMesh);
+			}
+
 			scene.add(textGroup);
 
 			// Base parameters
